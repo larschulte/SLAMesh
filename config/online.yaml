@@ -13,7 +13,7 @@ slamesher:
   range_min: 3.0
   register_times: 5
   cross_overlap: true
-  cross_cell_overlap_length: 1
+#  cross_cell_overlap_length: 1
   num_margin_old_cell: 500
   point2mesh: true
   residual_combination: true

@@ -115,7 +115,7 @@ void Log::extendLog(){
         log_length += extend_length;
     }
 }
-void Log::initLog(std::string & log_file_path){
+void Log::initLog(std::string log_file_path){
     //open file to record log
     ROS_DEBUG("Log::initLog");
     //init file path

@@ -84,7 +84,7 @@ public:
     sensor_msgs::PointCloud2 pcl_msg_buff;
 
     Log();
-    void initLog(std::string & log_file_path);
+    void initLog(std::string log_file_path);
     void extendLog();
     Transf initFirstTransf();
     void updatePose(Transf & now_slam_transf);
