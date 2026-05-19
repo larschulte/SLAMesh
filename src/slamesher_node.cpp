@@ -67,8 +67,16 @@ POSSIBILITY OF SUCH DAMAGE.
     */
 
 # include "slamesher_node.h"
+#include <cctype>
+#include <fstream>
+#include <sstream>
+
 Parameter param;//parameters
 Log g_data;//global variables
+
+namespace {
+void transformMeshToCameraFrame(const Transf & T_velo2cam, mesh_msgs::MeshGeometryStamped & mesh_msg);
+}
 
 Log::Log(){
     log_length =  param.max_steps;
@@ -123,14 +131,20 @@ void Log::initLog(std::string log_file_path){
     auto now = std::time(nullptr);
     char buf[sizeof("YYYY-MM-DD-HH:MM:SS")];
     std::string run_time (buf, buf + std::strftime(buf, sizeof(buf), "%F-%T", std::gmtime(&now)));
-    std::string log_file_path_report   = log_file_path + "_" + run_time + "_report.txt";
-    std::string log_file_path_odom     = log_file_path + "_" + run_time + "_path_odom.txt";
-    std::string log_file_path_grt      = log_file_path + "_" + run_time + "_path_grt.txt";
-    log_file_path_GP_map_points = log_file_path + "_" + run_time + "_map_point.pcd";
-    log_file_path_raw_pcl       = log_file_path + "_" + run_time + "_raw_pcl.pcd";
-    log_file_path.erase(log_file_path.end() - 5, log_file_path.end());
+    std::string log_file_path_report   = log_file_path + "/" + "runtime.txt";
+    std::string log_file_path_odom     = log_file_path + "/" + run_time + "_path_odom.txt";
+    std::string log_file_path_grt      = log_file_path + "/" + run_time + "_path_grt.txt";
+    std::cout << "Log File Path: " << log_file_path << std::endl;
+    std::cout << "Log File Path Report: " << log_file_path_report << std::endl;
+    std::cout << "Log File Path Odom: " << log_file_path_odom << std::endl;
+    std::cout << "Log File Path GRT: " << log_file_path_grt << std::endl;
+    log_file_path_GP_map_points = log_file_path + "/" + run_time + "_map_point.pcd";
+    log_file_path_raw_pcl       = log_file_path + "/" + run_time + "_raw_pcl.pcd";
+    //log_file_path.erase(log_file_path.end() - 5, log_file_path.end());
     //std::cout << log_file_path << std::endl;
-    std::string log_file_path_path          = log_file_path + param.seq.substr(1, 2) + "_pred.txt";
+    std::string log_file_path_path          = log_file_path + "/" + run_time + "_pred.txt";
+
+    std::cout << "Log File Path Path: " << log_file_path_path << std::endl;
     //open
     file_loc_report_wrt.open (log_file_path_report, std::ios::out);
     if(!file_loc_report_wrt){
@@ -221,8 +235,17 @@ void Log::saveResult(double code_whole_time, const PointMatrix & map_glb_point_f
     //save mesh map
     if(param.save_mesh_map){
         //at the end, publish global mesh map, may cost seconds
-        std::string file_loc_mesh_ply = param.file_loc_report + param.seq + "_mesh.ply";
-        if(map_glb.outputMeshAsPly(file_loc_mesh_ply, map_glb.mesh_msg)){
+        std::string file_loc_mesh_ply = param.file_loc_report + "mesh.ply";
+        mesh_msgs::MeshGeometryStamped mesh_to_save = map_glb.mesh_msg;
+        if(param.output_camera_frame){
+            if(!g_data.velo2cam_loaded){
+                ROS_ERROR("output_camera_frame is enabled but calib was not loaded. Saving LiDAR-frame mesh.");
+            }
+            else{
+                transformMeshToCameraFrame(g_data.T_velo2cam, mesh_to_save);
+            }
+        }
+        if(map_glb.outputMeshAsPly(file_loc_mesh_ply, mesh_to_save)){
             std::cout << "Mesh map saved in: " << file_loc_mesh_ply << std::endl;
         }
     }
@@ -333,6 +356,10 @@ Transf Log::initFirstTransf(){
             first = false;
         }
         transf_odom_now = grt_first_transf;
+        if(param.grt_lock_pose){
+            ROS_INFO("[GT-LOCK] Initial pose set from GT pose[0]: x=%.4f y=%.4f z=%.4f",
+                     transf_odom_now(0, 3), transf_odom_now(1, 3), transf_odom_now(2, 3));
+        }
     }
     //2, use first odom
     else if(param.odom_available){
@@ -485,6 +512,8 @@ void Log::updatePose(Transf & now_slam_transf){
 void Parameter::initParameter(ros::NodeHandle & nh){
     //<!--  read param  -->
     nh.param("slamesher/grt_available", grt_available, false);
+    nh.param("slamesher/grt_lock_pose", grt_lock_pose, false);
+    nh.param("slamesher/output_camera_frame", output_camera_frame, false);
     nh.param("slamesher/odom_available", odom_available, false);
     nh.param("slamesher/read_offline_pcd", read_offline_pcd, false);
     nh.param("slamesher/imu_feedback", imu_feedback, false);//? TO DO
@@ -538,12 +567,51 @@ void Parameter::initParameter(ros::NodeHandle & nh){
     eigen_2 = 0.95;
     eigen_3 = 0.2;
     converge_thr = 0.00001;
+    if(grt_lock_pose && !grt_available){
+        ROS_ERROR("grt_lock_pose is enabled but grt_available is false — GT-lock will NOT be active! Disabling grt_lock_pose.");
+        grt_lock_pose = false;
+    }
+
     std::cout<<"====ROS INIT DONE===="<<std::endl;
 }
 
 Transf SLAMesher::getOdom(){
     //before scan registration, obtain initial guess of transformation from motion prior or odometry msg
     Transf odom, dT, odom_now, odom_pre;
+
+    if(param.grt_lock_pose){
+        if(g_data.path_grt.poses.empty()){
+            ROS_ERROR("[GT-LOCK] FATAL: grt_lock_pose is active but path_grt is empty — "
+                      "falling back to identity pose. Results are NOT from pure GT!");
+            return Eigen::Matrix4d::Identity();
+        }
+
+        int gt_index = g_data.step;
+        if(gt_index >= static_cast<int>(g_data.path_grt.poses.size())){
+            ROS_ERROR_THROTTLE(1.0,
+                "[GT-LOCK] Step %d exceeds available GT poses (%zu). "
+                "Clamping to last GT pose — Results beyond this point are NOT from pure GT!",
+                g_data.step, g_data.path_grt.poses.size());
+            gt_index = static_cast<int>(g_data.path_grt.poses.size()) - 1;
+        }
+
+        const geometry_msgs::Pose & gt_pose = g_data.path_grt.poses[gt_index].pose;
+        tf::Quaternion gt_q;
+        tf::quaternionMsgToTF(gt_pose.orientation, gt_q);
+        tf::Matrix3x3 gt_m(gt_q);
+        odom << gt_m[0][0], gt_m[0][1], gt_m[0][2], gt_pose.position.x,
+                gt_m[1][0], gt_m[1][1], gt_m[1][2], gt_pose.position.y,
+                gt_m[2][0], gt_m[2][1], gt_m[2][2], gt_pose.position.z,
+                0, 0, 0, 1;
+
+        g_data.transf_odom_now = odom;
+        g_data.recordPoseToPath(Odom, odom);
+        g_data.transf_odom_last = g_data.transf_odom_now;
+        ROS_INFO("[GT-LOCK] Step %d | GT pose[%d] | x: %.4f  y: %.4f  z: %.4f",
+                 g_data.step, gt_index, odom(0, 3), odom(1, 3), odom(2, 3));
+        return odom;
+    }
+
     if(param.odom_available){
         if(param.read_offline_pcd){
             //use odometry from file
@@ -654,6 +722,157 @@ void SLAMesher::imuIntegration(const sensor_msgs::ImuConstPtr & imu_msg){
     g_data.transf_odom_now(0, 3) = g_data.imu_pos(0, 0);
     g_data.transf_odom_now(1, 3) = g_data.imu_pos(1, 0);
 }
+namespace {
+void transformMeshToCameraFrame(const Transf & T_velo2cam, mesh_msgs::MeshGeometryStamped & mesh_msg){
+    for(auto & vertex : mesh_msg.mesh_geometry.vertices){
+        Eigen::Vector4d p(vertex.x, vertex.y, vertex.z, 1.0);
+        Eigen::Vector4d p_cam = T_velo2cam * p;
+        vertex.x = p_cam(0);
+        vertex.y = p_cam(1);
+        vertex.z = p_cam(2);
+    }
+}
+}
+
+bool SLAMesher::loadGroundTruthFromKittiPoses(){
+    const std::string pose_file_path = param.file_loc_dataset + param.seq + "/poses.txt";
+    std::ifstream pose_file(pose_file_path);
+
+    if(!pose_file.is_open()){
+        ROS_ERROR_STREAM("Failed to open ground-truth pose file: " << pose_file_path);
+        return false;
+    }
+
+    g_data.path_grt.poses.clear();
+
+    const std::string calib_file_path = param.file_loc_dataset + param.seq + "/calib.txt";
+    std::ifstream calib_file(calib_file_path);
+    if(!calib_file.is_open()){
+        ROS_ERROR_STREAM("Failed to open calibration file: " << calib_file_path);
+        return false;
+    }
+
+    auto parseNumbersInLine = [](const std::string & input_line){
+        std::string normalized = input_line;
+        for(char & ch : normalized){
+            unsigned char uch = static_cast<unsigned char>(ch);
+            if(!(std::isdigit(uch) || ch == '-' || ch == '+' || ch == '.' || ch == 'e' || ch == 'E')){
+                ch = ' ';
+            }
+        }
+
+        std::vector<double> values;
+        std::stringstream ss(normalized);
+        double value;
+        while(ss >> value){
+            values.push_back(value);
+        }
+        return values;
+    };
+
+    std::vector<double> tr_velo_to_cam;
+    std::vector<double> all_calib_numbers;
+    std::string calib_line;
+    while(std::getline(calib_file, calib_line)){
+        if(calib_line.empty()){
+            continue;
+        }
+
+        std::vector<double> values = parseNumbersInLine(calib_line);
+        all_calib_numbers.insert(all_calib_numbers.end(), values.begin(), values.end());
+
+        if(calib_line.find("Tr:") != std::string::npos ||
+           calib_line.find("Tr_velo_to_cam") != std::string::npos ||
+           calib_line.find("Tr_velo_cam") != std::string::npos){
+            if(values.size() >= 12){
+                tr_velo_to_cam.assign(values.begin(), values.begin() + 12);
+                break;
+            }
+        }
+    }
+
+    if(tr_velo_to_cam.empty()){
+        if(all_calib_numbers.size() < 12){
+            ROS_ERROR_STREAM("Calibration file does not contain enough values for a 3x4 transform: " << calib_file_path);
+            return false;
+        }
+        tr_velo_to_cam.assign(all_calib_numbers.begin(), all_calib_numbers.begin() + 12);
+    }
+
+    Transf T_velo2cam = Eigen::Matrix4d::Identity();
+    T_velo2cam << tr_velo_to_cam[0], tr_velo_to_cam[1], tr_velo_to_cam[2],  tr_velo_to_cam[3],
+                  tr_velo_to_cam[4], tr_velo_to_cam[5], tr_velo_to_cam[6],  tr_velo_to_cam[7],
+                  tr_velo_to_cam[8], tr_velo_to_cam[9], tr_velo_to_cam[10], tr_velo_to_cam[11],
+                  0.0, 0.0, 0.0, 1.0;
+
+    g_data.T_velo2cam = T_velo2cam;
+    g_data.velo2cam_loaded = true;
+    ROS_INFO_STREAM("Loaded LiDAR-camera calibration from " << calib_file_path);
+
+    std::string line;
+    int line_idx = 0;
+    while(std::getline(pose_file, line)){
+        if(line.empty()){
+            continue;
+        }
+
+        std::stringstream ss(line);
+        double v[12];
+        for(int i = 0; i < 12; ++i){
+            if(!(ss >> v[i])){
+                ROS_ERROR_STREAM("Invalid KITTI pose format in " << pose_file_path << " at line " << (line_idx + 1));
+                return false;
+            }
+        }
+
+        Transf T_cam = Eigen::Matrix4d::Identity();
+        T_cam << v[0], v[1], v[2], v[3],
+                 v[4], v[5], v[6], v[7],
+                 v[8], v[9], v[10], v[11],
+                 0.0,  0.0,  0.0,  1.0;
+
+        // KITTI poses are in camera coordinates; convert to LiDAR coordinates used by point clouds.
+        Transf T = T_velo2cam.inverse() * T_cam * T_velo2cam;
+
+        geometry_msgs::PoseStamped pose_msg;
+        pose_msg.header.frame_id = "map";
+        pose_msg.header.seq = line_idx;
+        pose_msg.pose.position.x = T(0, 3);
+        pose_msg.pose.position.y = T(1, 3);
+        pose_msg.pose.position.z = T(2, 3);
+
+        tf::Matrix3x3 tf_rot(T(0, 0), T(0, 1), T(0, 2),
+                             T(1, 0), T(1, 1), T(1, 2),
+                             T(2, 0), T(2, 1), T(2, 2));
+        tf::Quaternion tf_q;
+        tf_rot.getRotation(tf_q);
+        pose_msg.pose.orientation.x = tf_q.x();
+        pose_msg.pose.orientation.y = tf_q.y();
+        pose_msg.pose.orientation.z = tf_q.z();
+        pose_msg.pose.orientation.w = tf_q.w();
+
+        g_data.path_grt.poses.push_back(pose_msg);
+        ++line_idx;
+    }
+
+    if(g_data.path_grt.poses.empty()){
+        ROS_ERROR_STREAM("Ground-truth pose file is empty: " << pose_file_path);
+        return false;
+    }
+
+    const auto & first_pose = g_data.path_grt.poses.front().pose;
+    tf::Quaternion first_q;
+    tf::quaternionMsgToTF(first_pose.orientation, first_q);
+    tf::Matrix3x3 first_m(first_q);
+    g_data.grt_first_transf << first_m[0][0], first_m[0][1], first_m[0][2], first_pose.position.x,
+            first_m[1][0], first_m[1][1], first_m[1][2], first_pose.position.y,
+            first_m[2][0], first_m[2][1], first_m[2][2], first_pose.position.z,
+            0, 0, 0, 1;
+
+    ROS_INFO_STREAM("Loaded " << g_data.path_grt.poses.size() << " ground-truth poses from " << pose_file_path);
+    return true;
+}
+
 void SLAMesher::groundTruthCallback(const geometry_msgs::PoseStamped::ConstPtr & ground_truth_msg){
     //used in motion capture system
     //the ground truth is only use to align the first frame with the ground frame, and save both ground truth and slam path for easy comparison.
@@ -769,7 +988,20 @@ bool SLAMesher::visualize(Map & map_glb, Map & map_now, int option){
     if(option == 2 || option == 3){
         // mesh_tool updated cells
         map_now.filterMeshLocal();
-        mesh_pub_local.publish(map_now.mesh_msg);
+        if(param.output_camera_frame){
+            if(!g_data.velo2cam_loaded){
+                ROS_ERROR_THROTTLE(5.0, "output_camera_frame is enabled but calib was not loaded. Publishing LiDAR-frame mesh.");
+                mesh_pub_local.publish(map_now.mesh_msg);
+            }
+            else{
+                mesh_msgs::MeshGeometryStamped mesh_cam = map_now.mesh_msg;
+                transformMeshToCameraFrame(g_data.T_velo2cam, mesh_cam);
+                mesh_pub_local.publish(mesh_cam);
+            }
+        }
+        else{
+            mesh_pub_local.publish(map_now.mesh_msg);
+        }
     }
 
     // after each pub_map_glb_count frame, publish the global map
@@ -785,7 +1017,20 @@ bool SLAMesher::visualize(Map & map_glb, Map & map_now, int option){
         if(option == 3){
             // mesh_tool total map
             map_glb.filterMeshGlb();
-            mesh_pub.publish(map_glb.mesh_msg);
+            if(param.output_camera_frame){
+                if(!g_data.velo2cam_loaded){
+                    ROS_ERROR_THROTTLE(5.0, "output_camera_frame is enabled but calib was not loaded. Publishing LiDAR-frame mesh.");
+                    mesh_pub.publish(map_glb.mesh_msg);
+                }
+                else{
+                    mesh_msgs::MeshGeometryStamped mesh_cam = map_glb.mesh_msg;
+                    transformMeshToCameraFrame(g_data.T_velo2cam, mesh_cam);
+                    mesh_pub.publish(mesh_cam);
+                }
+            }
+            else{
+                mesh_pub.publish(map_glb.mesh_msg);
+            }
         }
 
         //for debug: normal
@@ -851,7 +1096,20 @@ void SLAMesher::process(){
             break;
         }
         //register
-        map_now.registerToMap(map_glb, Tguess, max_rg_time);
+        if(param.grt_lock_pose){
+            ROS_INFO_THROTTLE(5.0, "[GT-LOCK] Registration SKIPPED — using pure GT pose for step %d.", g_data.step);
+            g_data.updatePose(Tguess);
+            g_data.rg_times(0, g_data.step) = 0;
+            g_data.overlap_point_num(0, g_data.step) = 0;
+            g_data.not_a_surface_cell_num(0, g_data.step) = 0;
+        }
+        else{
+            if(param.grt_available){
+                ROS_WARN_THROTTLE(5.0, "[GT-LOCK] grt_available is true but grt_lock_pose is false — "
+                                       "registration is ACTIVE. GT is used for comparison only, NOT as pose source.");
+            }
+            map_now.registerToMap(map_glb, Tguess, max_rg_time);
+        }
         pubTf();
         //map update
         TicToc t_update;
@@ -878,7 +1136,20 @@ void SLAMesher::process(){
         std::cout<<"Reach Max Step, exit"<<std::endl;
     }
     map_glb.filterMeshGlb();
-    mesh_pub.publish(map_glb.mesh_msg);
+    if(param.output_camera_frame){
+        if(!g_data.velo2cam_loaded){
+            ROS_ERROR("output_camera_frame is enabled but calib was not loaded. Publishing LiDAR-frame mesh.");
+            mesh_pub.publish(map_glb.mesh_msg);
+        }
+        else{
+            mesh_msgs::MeshGeometryStamped mesh_cam = map_glb.mesh_msg;
+            transformMeshToCameraFrame(g_data.T_velo2cam, mesh_cam);
+            mesh_pub.publish(mesh_cam);
+        }
+    }
+    else{
+        mesh_pub.publish(map_glb.mesh_msg);
+    }
     g_data.saveResult(t_whole.toc(), map_glb.vertices_filted, map_glb);
 }
 SLAMesher::SLAMesher(ros::NodeHandle & nh_, Parameter & param_, Log & g_data_) : nh (nh_), param(param_), g_data(g_data_){
@@ -906,8 +1177,29 @@ SLAMesher::SLAMesher(ros::NodeHandle & nh_, Parameter & param_, Log & g_data_) :
     if(param.grt_available){
         //if there is ground truth msg, the SLAM trajectory will be aligned to the ground truth trajectory using the
         // first pose, then both trajectories will be visualized for comparison
-        ground_truth_sub = nh.subscribe("/pose", 500, &SLAMesher::groundTruthCallback, this);//vicon
-        ground_truth_uav_sub = nh.subscribe("/mavros/local_position/odom", 500, &SLAMesher::groundTruthUavCallback, this);//gps+imu
+        if(param.read_offline_pcd){
+            if(!loadGroundTruthFromKittiPoses()){
+                ROS_ERROR("Ground-truth file loading failed — GT-lock will NOT be active! Results will NOT use pure GT poses.");
+                param.grt_available = false;
+                param.grt_lock_pose = false;
+            } else {
+                if(param.grt_lock_pose){
+                    ROS_INFO("====================================================");
+                    ROS_INFO("  GT-LOCK MODE ACTIVE");
+                    ROS_INFO("  %zu poses loaded from poses.txt", g_data.path_grt.poses.size());
+                    ROS_INFO("  Scan registration is DISABLED.");
+                    ROS_INFO("  All poses come purely from ground-truth data.");
+                    ROS_INFO("====================================================");
+                } else {
+                    ROS_INFO("%zu GT poses loaded for comparison only (grt_lock_pose is false — registration is ACTIVE).",
+                             g_data.path_grt.poses.size());
+                }
+            }
+        }
+        else{
+            ground_truth_sub = nh.subscribe("/pose", 500, &SLAMesher::groundTruthCallback, this);//vicon
+            ground_truth_uav_sub = nh.subscribe("/mavros/local_position/odom", 500, &SLAMesher::groundTruthUavCallback, this);//gps+imu
+        }
     }
     if(param.odom_available){
         //odometry may be provided by those ways, choose one from odom_sub and imu_sub

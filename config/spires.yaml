@@ -2,18 +2,20 @@ slamesher:
   # kitti meshing: visualize mesh map for video
   #read param
   use_sim_time: false 
-  grt_available: false 
+  grt_available: true
+  grt_lock_pose: true
+
   odom_available: false 
   read_offline_pcd: true 
-  dataset: 1
+  dataset: 2
   max_steps: 10000
   save_mesh_map: true
   #register param
-  range_max: 100
-  range_min: 1.2
+  range_max: 60
+  range_min: 0.1
   register_times: 2
   cross_overlap: true
-  cross_cell_overlap_length: 2
+  cross_cell_overlap_length: 5
   num_margin_old_cell: -1
   point2mesh: true
   residual_combination: true
@@ -23,13 +25,13 @@ slamesher:
   visualisation_type: 3
   #gp param
   num_thread: 8
-  grid: 1.6
-  min_points_num_to_gp: 5
+  grid: 1.5
+  min_points_num_to_gp: 8
   num_test: 6
   
   variance_register: 0.60
   variance_map_update: 0.50
-  variance_map_show: 0.30
+  variance_map_show: 0.50
   variance_min: 1.36
   variance_sensor: 0.02
   

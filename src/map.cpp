@@ -1354,6 +1354,7 @@ bool  Map::outputMeshAsPly(const std::string& filename, const mesh_msgs::MeshGeo
     //std::ofstream stream(filename.c_str());
     std::ofstream stream;
     stream.open(filename, std::ios::out);
+    std::cout << "OutputMeshAsPly File: " << filename << std::endl; 
     if (!stream) {
         ROS_WARN("Can not open outputMeshAsPly file");
         std::cout <<"wrong file location of mesh_msg_to_save to save" <<std::endl;

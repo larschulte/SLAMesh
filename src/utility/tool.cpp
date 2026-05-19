@@ -188,10 +188,12 @@ bool readKitti(const std::string & file_dataset, const std::string & seq, int li
                pcl::PointCloud<pcl::PointXYZ> & laser_cloud){//partially refer to A-LOAM
     std::stringstream bin_point_cloud_path;
     if(dataset == 1){//kitti
-        bin_point_cloud_path << file_dataset << seq << "/velodyne/" << std::setfill('0') << std::setw(6) << line_num << ".bin";
+        bin_point_cloud_path << file_dataset << seq << "/pointcloud_bin/" << std::setfill('0') << std::setw(6) << line_num << ".bin";
     }
     else if(dataset == 2){//mai_city
-        bin_point_cloud_path << file_dataset << seq << "/velodyne/" << std::setfill('0') << std::setw(5) << line_num << ".bin";
+        std::cout << "Setting path" << std::endl;
+        bin_point_cloud_path << file_dataset << seq << "/pointcloud_bin/" << std::setfill('0') << std::setw(5) << line_num << ".bin";
+        std::cout << "SLAmesh Path Debug: " << bin_point_cloud_path.str() << std::endl;
     }
     std::cout<<std::setprecision(7)<<setiosflags(std::ios::fixed);
     std::ifstream bin_point_cloud_file(bin_point_cloud_path.str(), std::ifstream::in | std::ifstream::binary);
@@ -484,7 +486,3 @@ bool extendEigen1dVector(Eigen::Matrix<double, 1, Eigen::Dynamic> & ori_vector, 
     ori_vector.conservativeResize(Eigen::NoChange_t(1), ori_vector.cols() + extend_length);
     ori_vector.rightCols(extend_length).fill(0);
 }
-
-
-
-

@@ -23,8 +23,8 @@ public:
 
     std::string file_loc_report, file_loc_dataset, seq;
     bool three_dir;//features fixed
-    bool odom_available, read_offline_pcd, cross_overlap, grt_available, imu_feedback,
-            meshing_tsdf, full_cover, save_raw_point_clouds, point2mesh{true},
+    bool odom_available, read_offline_pcd, cross_overlap, grt_available, grt_lock_pose, imu_feedback,
+            meshing_tsdf, full_cover, save_raw_point_clouds, point2mesh{true}, output_camera_frame{false},
             residual_combination{true}, save_mesh_map;
     int visualisation_type;
     int num_margin_old_cell;
@@ -64,6 +64,8 @@ public:
     //runtime
     //init
     Transf grt_first_transf;
+    Transf T_velo2cam = Eigen::MatrixXd::Identity(4, 4);
+    bool velo2cam_loaded = false;
     bool receive_first_imu = false, if_first_alt = false, imu_init = false, if_first_trans_init = false;
     int step = 0;
     //transformPoints
@@ -144,6 +146,7 @@ public:
 
     ros::Subscriber pointcloud_sub, laser_sub, odom_sub, imu_sub, imu_raw_sub, alt_sub, ground_truth_sub, ground_truth_uav_sub;
 
+    bool loadGroundTruthFromKittiPoses();
     void groundTruthCallback(const geometry_msgs::PoseStamped::ConstPtr & ground_truth_msg);
     void groundTruthUavCallback(const nav_msgs::Odometry::ConstPtr & odom_msg);
     void altitudeCallback(const std_msgs::Float64 & alt_msg);
