@@ -24,7 +24,7 @@ slamesher:
   visualisation_type: 3
   #gp param
   num_thread: 8
-  grid: 1.0
+  grid: 0.4
   min_points_num_to_gp: 5
   num_test: 6
 
